@@ -27,11 +27,16 @@ import {
   validateBasePrompt,
 } from "./lib/config.js";
 import {
+  browserArgs,
+  browserCandidates,
+  browserOptions,
   buildBrowserLogin,
   fingerprint,
+  hasExtraSessionCookies,
   importAccount,
   isMuseCookie,
   missingEssentials,
+  noDesktop,
   pickMuseCookies,
   refreshAccount,
   toCookieExpires,
@@ -39,6 +44,17 @@ import {
 } from "./lib/login.js";
 import { mapModels, staticModels } from "./lib/models.js";
 import { buildTools, checkRefs, formatTaskView, normalizeRefs, toJsonSchema, toZod } from "./lib/tools.js";
+
+const REFRESH_LEAD_MS = 10 * 60_000;
+
+function structuredWindows(windows) {
+  if (!Array.isArray(windows)) return [];
+  return windows.filter(
+    (item) => item && typeof item.name === "string" && item.name.trim() !== ""
+      && typeof item.used === "number" && Number.isFinite(item.used)
+      && item.used >= 0 && item.used <= 100,
+  );
+}
 
 const AUTH_ICON =
   "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCIgd2lkdGg9IjEyOCIgaGVpZ2h0PSIxMjgiPgogIDxkZWZzPgogICAgPGxpbmVhckdyYWRpZW50IGlkPSJnIiB4MT0iMCIgeTE9IjAiIHgyPSIxIiB5Mj0iMSI+CiAgICAgIDxzdG9wIG9mZnNldD0iMCIgc3RvcC1jb2xvcj0iIzcyQjdGRiIvPgogICAgICA8c3RvcCBvZmZzZXQ9IjEiIHN0b3AtY29sb3I9IiMyNTYzRUIiLz4KICAgIDwvbGluZWFyR3JhZGllbnQ+CiAgPC9kZWZzPgogIDxyZWN0IHdpZHRoPSI2NCIgaGVpZ2h0PSI2NCIgcng9IjE2IiBmaWxsPSJ1cmwoI2cpIi8+CiAgPHBhdGggZD0iTTE3IDQ2VjI0QzI0IDM3LjYgNDAgMzcuNiA0NyAyNFY0NiIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjZmZmIiBzdHJva2Utd2lkdGg9IjYiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCIvPgo8L3N2Zz4K";
@@ -66,6 +82,7 @@ export const MuseBridge = async (input, options) => {
   const log = makeLog(input);
   let lastCtx = null;
   const getLastCtx = () => lastCtx;
+  const browsers = browserOptions();
 
   const hooks = {
     config: async (cfg) => {
@@ -81,6 +98,7 @@ export const MuseBridge = async (input, options) => {
       provider: PROVIDER_ID,
       maxConcurrency: 4,
       icon: AUTH_ICON,
+      refreshLead: REFRESH_LEAD_MS,
       methods: [
         {
           type: "api",
@@ -119,6 +137,14 @@ export const MuseBridge = async (input, options) => {
               message: "账号备注名（可留空）",
               placeholder: "我的 muse.ai 账号",
             },
+            ...(browsers.length
+              ? [{
+                  type: "select",
+                  key: "browser",
+                  message: "用哪个浏览器登录 muse.ai？（只列本机已装的 Chromium 系）",
+                  options: browsers,
+                }]
+              : []),
           ],
           authorize: buildBrowserLogin({ input, options, getLastCtx, log }),
         },
@@ -153,6 +179,13 @@ export const MuseBridge = async (input, options) => {
         }
         lastCtx = { base, key };
         return { type: "success", key, metadata: { baseURL: base } };
+      },
+
+      async refresh(auth) {
+        const fallback = resolvePluginConfig({ options, input, lastCtx });
+        const ctx = resolveCtx(auth, fallback);
+        if (!ctx) throw Object.assign(new Error("MuseBridge 未登录或 API Key 无效"), { signIn: "expired" });
+        return _internal.refreshSession(auth, ctx);
       },
 
       async usage(getAuth) {
@@ -216,6 +249,7 @@ export const _internal = {
   DEFAULT_BASE,
   PROVIDER_ID,
   AUTH_ICON,
+  REFRESH_LEAD_MS,
   normalizeBase,
   validateBasePrompt,
   normalizeKey,
@@ -230,14 +264,20 @@ export const _internal = {
   formatTaskView,
   toJsonSchema,
   toZod,
+  noDesktop,
+  browserCandidates,
+  browserOptions,
+  browserArgs,
   isMuseCookie,
   pickMuseCookies,
   missingEssentials,
+  hasExtraSessionCookies,
   toCookieMap,
   toCookieExpires,
   fingerprint,
   importAccount,
   refreshAccount,
+  structuredWindows,
 
   /** Gateway headers + our Authorization; never log them. */
   forwardHeaders(init, key) {
@@ -262,8 +302,49 @@ export const _internal = {
   },
 
   /**
+   * Verify (and optionally renew) a MuseBridge sign-in before expiry.
+   * Mirrors magpie-muse-web's refresh contract: 401/403 marks signIn expired;
+   * temporary network / 5xx failures throw without expiring the sign-in.
+   */
+  async refreshSession(auth, ctx) {
+    let res;
+    try {
+      res = await fetch(`${ctx.base}/v1/models`, {
+        headers: authHeaders(ctx.key),
+        signal: AbortSignal.timeout(8000),
+      });
+    } catch {
+      throw new Error(`MuseBridge 服务不可达（${ctx.base}）`);
+    }
+    if (res.status === 401 || res.status === 403) {
+      throw Object.assign(new Error(`API Key 已失效（HTTP ${res.status}）`), { signIn: "expired" });
+    }
+    if (!res.ok) {
+      throw new Error(`MuseBridge 会话校验暂不可用（HTTP ${res.status}）`);
+    }
+
+    // Best-effort renew on the specific muse.ai account when imported via browser login.
+    const accountId = typeof auth?.metadata?.museAccountId === "string"
+      ? auth.metadata.museAccountId.trim()
+      : "";
+    if (accountId) {
+      await fetch(`${ctx.base}/admin/accounts/${encodeURIComponent(accountId)}/renew`, {
+        method: "POST",
+        headers: authHeaders(ctx.key),
+        signal: AbortSignal.timeout(8000),
+      }).catch(() => {});
+    }
+
+    const expires = Date.now() + 7 * 24 * 60 * 60 * 1000;
+    return auth?.type === "oauth"
+      ? { access: ctx.key, refresh: ctx.key, expires }
+      : { expires };
+  },
+
+  /**
    * Build a Magpie quota/status card from MuseBridge's /v1/models (auth check)
-   * and /readyz (account pool availability & driver status).
+   * and /readyz (account pool availability & driver status), plus optional
+   * structured quota windows from /admin/accounts when available.
    */
   async fetchUsage(ctx) {
     let modelsRes;
@@ -301,14 +382,38 @@ export const _internal = {
         ? ready.driver.name
         : "";
 
-    const windows = [];
+    const rawWindows = [];
     if (total > 0) {
       const unavailablePct = Math.round(((total - available) / total) * 100);
-      windows.push({
+      rawWindows.push({
         name: `账号池可用 ${available}/${total}${invalid > 0 ? `（失效 ${invalid}）` : ""}${inflight > 0 ? ` · 并发 ${inflight}` : ""}`,
         used: Math.min(100, Math.max(0, unavailablePct)),
       });
     }
+
+    // Best-effort: if the key has admin access and accounts carry cached quota
+    // windows (from GET /admin/accounts/{id}/quota), include valid meters too.
+    try {
+      const accRes = await fetch(`${ctx.base}/admin/accounts`, {
+        headers: authHeaders(ctx.key),
+        signal: AbortSignal.timeout(4000),
+      });
+      if (accRes.ok) {
+        const accBody = await accRes.json();
+        const rows = Array.isArray(accBody?.data) ? accBody.data : [];
+        for (const row of rows) {
+          const extra = structuredWindows(row?.meta?.quota?.windows);
+          for (const w of extra) {
+            const prefix = row?.label ? `${row.label} · ` : "";
+            rawWindows.push({ ...w, name: `${prefix}${w.name}` });
+          }
+        }
+      }
+    } catch {
+      // client API keys without admin access simply skip this
+    }
+
+    const windows = structuredWindows(rawWindows);
 
     const plan = driverName
       ? `MuseBridge · ${driverName}`

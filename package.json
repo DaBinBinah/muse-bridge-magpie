@@ -1,6 +1,6 @@
 {
   "name": "muse-bridge-magpie",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Magpie / OpenCode provider plugin for MuseBridge: chat, image & video generation, browser cookie login, and account-pool status card for muse.ai.",
   "license": "MIT",
   "author": "DaBinBinah",

@@ -194,3 +194,54 @@ test("buildTools: builds JSON Schema without SDK and Zod args when SDK is presen
   assert.equal(withSdk.generate_image.args.prompt.isOptional, false);
   assert.equal(withSdk.generate_image.args.reference_images.isOptional, true);
 });
+
+test("browserOptions & noDesktop & browserArgs: deduplicates browsers, detects headless Linux, builds hardened flags", () => {
+  const fakeInstalled = new Set([
+    "/usr/bin/google-chrome",
+    "/usr/bin/google-chrome-stable",
+    "/usr/bin/microsoft-edge",
+    "/opt/custom/brave-browser",
+  ]);
+  const opts = _internal.browserOptions(
+    { PATH: "/usr/bin", MUSE_CHROME: "/opt/custom/brave-browser" },
+    "linux",
+    (p) => fakeInstalled.has(p),
+  );
+  assert.equal(opts.length, 3);
+  assert.equal(opts[0].value, "/opt/custom/brave-browser");
+  assert.match(opts[0].label, /Brave/);
+  assert.equal(opts[1].label, "Google Chrome");
+  assert.equal(opts[2].label, "Microsoft Edge");
+
+  assert.equal(_internal.noDesktop("linux", {}), true);
+  assert.equal(_internal.noDesktop("linux", { DISPLAY: ":0" }), false);
+  assert.equal(_internal.noDesktop("linux", { WAYLAND_DISPLAY: "wayland-0" }), false);
+  assert.equal(_internal.noDesktop("darwin", {}), false);
+
+  const directArgs = _internal.browserArgs({ port: 9222, profileDir: "/tmp/p", proxy: "direct", url: "https://muse.ai/", os: "darwin" });
+  assert.ok(directArgs.includes("--no-proxy-server"));
+  assert.ok(directArgs.includes("--use-mock-keychain"));
+  assert.ok(directArgs.includes("--disable-component-update"));
+  assert.equal(directArgs.at(-1), "https://muse.ai/");
+
+  const proxiedArgs = _internal.browserArgs({ port: 9222, profileDir: "/tmp/p", proxy: "http://127.0.0.1:7890/", os: "darwin" });
+  assert.ok(proxiedArgs.includes("--proxy-server=http://127.0.0.1:7890"));
+});
+
+test("hasExtraSessionCookies & structuredWindows: validates extra cookies and filters malformed quota meters", () => {
+  assert.equal(_internal.hasExtraSessionCookies([{ name: "hatch_sess", value: "1" }]), false);
+  assert.equal(_internal.hasExtraSessionCookies([
+    { name: "hatch_sess", value: "1" },
+    { name: "hatch_gw", value: "2" },
+    { name: "hatch_vml", value: "3" },
+  ]), true);
+
+  const valid = _internal.structuredWindows([
+    { name: "每周额度", used: 42 },
+    { name: "", used: 10 },
+    { name: "bad-high", used: 101 },
+    { name: "bad-nan", used: Number.NaN },
+    null,
+  ]);
+  assert.deepEqual(valid, [{ name: "每周额度", used: 42 }]);
+});

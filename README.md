@@ -26,11 +26,12 @@
 
 ### 方式二 · muse.ai 网页登录（自动导入 Cookie）
 
-在 Magpie 里拉起一个独立临时 profile 的 Chromium 系浏览器（Chrome / Edge / Chromium / Brave）打开 `https://muse.ai/`：
+在 Magpie 里拉起一个独立临时 profile 的 Chromium 系浏览器（Chrome / Edge / Chromium / Brave；装了多个时登录前可直接下拉选择，也可通过 `MUSE_CHROME` 指定路径、`MUSE_PROXY` 指定代理）打开 `https://muse.ai/`：
 
-- 检测到 `hatch_sess` 后自动调用 MuseBridge 的 `POST /admin/accounts` 导入账号池（同一账号重复登录时按本地指纹账本走 `PATCH /admin/accounts/{id}` 刷新 Cookie，不会重复建号）；
+- 检测到 `hatch_sess` 后自动跳转 `/thread/new` 补齐网关/VM 会话 Cookie（`hatch_gw` / `hatch_vml`），随后调用 MuseBridge 的 `POST /admin/accounts` 导入账号池（同一账号重复登录时按本地指纹账本走 `PATCH /admin/accounts/{id}` 刷新，不会重复建号）；
 - 需要传入 MuseBridge 管理员密钥或默认主密钥（也可先在插件选项填好 `baseUrl` / `apiKey`）；
-- 登录结束（成功、失败或 15 分钟超时）立即关闭窗口并删除临时 profile，不碰你日常浏览器配置。
+- 登录结束（成功、失败或 15 分钟超时）立即优雅关闭窗口并删除临时 profile，不碰你日常浏览器配置；无图形桌面的 Linux 环境会直接给出清晰提示；
+- 支持 `auth.refresh` 在会话到期前 10 分钟自动校验/续期（服务暂时不可达时不会误判登录过期）。
 
 ## 凭证保存在哪里
 

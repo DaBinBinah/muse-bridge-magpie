@@ -278,6 +278,22 @@ assert.equal(usage.plan, "MuseBridge · browser-cdp");
 assert.equal(usage.windows.length, 1);
 assert.equal(usage.windows[0].used, 25);
 
+// auth.refreshLead + auth.refresh（有效续期 / 401 标记过期 / 服务不可达不误判过期）
+assert.equal(hooks.auth.refreshLead, 600_000);
+const refreshedApi = await hooks.auth.refresh({ type: "api", key: KEY, metadata: { baseURL: BASE } });
+assert.ok(Number.isFinite(refreshedApi.expires) && refreshedApi.expires > Date.now());
+const refreshedOauth = await hooks.auth.refresh({ type: "oauth", access: KEY, refresh: KEY, metadata: { baseURL: BASE } });
+assert.equal(refreshedOauth.access, KEY);
+assert.equal(refreshedOauth.refresh, KEY);
+await assert.rejects(
+  () => hooks.auth.refresh({ type: "api", key: "wrong-key", metadata: { baseURL: BASE } }),
+  (err) => err.signIn === "expired",
+);
+await assert.rejects(
+  () => hooks.auth.refresh({ type: "api", key: KEY, metadata: { baseURL: "http://127.0.0.1:1" } }),
+  (err) => err.signIn === undefined,
+);
+
 const badUsage = await hooks.auth.usage(async () => ({ key: "wrong", metadata: { baseURL: BASE } }));
 assert.equal(badUsage.signIn, "expired");
 
