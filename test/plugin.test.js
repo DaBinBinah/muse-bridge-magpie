@@ -1,69 +1,97 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import { _internal } from "../plugin.js";
 
-test("normalizeBase: default, trim, trailing slash, scheme check", () => {
+test("normalizeBase: default, trim, trailing slash, /v1 strip, scheme check", () => {
   assert.equal(_internal.normalizeBase(""), _internal.DEFAULT_BASE);
   assert.equal(_internal.normalizeBase(undefined), _internal.DEFAULT_BASE);
   assert.equal(_internal.normalizeBase("  http://box:18610// "), "http://box:18610");
-  assert.equal(_internal.normalizeBase("https://m2.example.com/"), "https://m2.example.com");
+  assert.equal(_internal.normalizeBase("https://m2.example.com/v1/"), "https://m2.example.com");
+  assert.equal(_internal.normalizeBase("https://m2.example.com/V1"), "https://m2.example.com");
   assert.equal(_internal.normalizeBase("ftp://x"), null);
   assert.equal(_internal.normalizeBase("127.0.0.1:18610"), null);
 });
 
-test("isValidKey rejects empty and whitespace", () => {
+test("normalizeKey and isValidKey: strips Bearer prefix, rejects empty/whitespace", () => {
+  assert.equal(_internal.normalizeKey("  Bearer m2a-abc  "), "m2a-abc");
   assert.equal(_internal.isValidKey("m2a-abc"), true);
+  assert.equal(_internal.isValidKey("Bearer m2a-abc"), true);
   assert.equal(_internal.isValidKey(""), false);
   assert.equal(_internal.isValidKey("m2a abc"), false);
   assert.equal(_internal.isValidKey(undefined), false);
 });
 
-test("resolveCtx: metadata baseURL wins, default otherwise, null without key", () => {
+test("resolveCtx: api key or oauth access, metadata baseURL wins, fallback supported", () => {
   assert.deepEqual(
-    _internal.resolveCtx({ key: "k", metadata: { baseURL: "http://box:1/" } }),
-    { base: "http://box:1", key: "k" });
+    _internal.resolveCtx({ key: "Bearer k", metadata: { baseURL: "http://box:1/v1" } }),
+    { base: "http://box:1", key: "k" },
+  );
+  assert.deepEqual(
+    _internal.resolveCtx({ type: "oauth", access: "m2a-oauth", metadata: { baseURL: "http://box:2" } }),
+    { base: "http://box:2", key: "m2a-oauth" },
+  );
   assert.deepEqual(
     _internal.resolveCtx({ key: "k" }),
-    { base: _internal.DEFAULT_BASE, key: "k" });
+    { base: _internal.DEFAULT_BASE, key: "k" },
+  );
   assert.equal(_internal.resolveCtx(undefined), null);
   assert.equal(_internal.resolveCtx({ key: " " }), null);
   assert.equal(_internal.resolveCtx({ key: "k", metadata: { baseURL: "bad" } }), null);
 });
 
-test("staticModels: every entry has limits and honest tool_call", () => {
+test("staticModels: chat models have tool_call + text/image input; image/video have native modalities", () => {
   const m = _internal.staticModels();
   assert.ok(m["muse-chat"] && m["gpt-4o"] && m["gpt-5"]);
-  for (const entry of Object.values(m)) {
-    assert.equal(entry.limit.context, 131072);
-    assert.equal(entry.limit.output, 16384);
-    assert.equal(entry.tool_call, true);
-  }
-  for (const id of ["muse-image", "muse-video", "dall-e-3", "sora"]) assert.ok(!(id in m));
+  assert.equal(m["muse-chat"].limit.context, 131072);
+  assert.equal(m["muse-chat"].limit.output, 16384);
+  assert.equal(m["muse-chat"].tool_call, true);
+  assert.deepEqual(m["muse-chat"].modalities, { input: ["text", "image"], output: ["text"] });
+
+  assert.ok(m["muse-image"] && m["dall-e-3"] && m["gpt-image-1"]);
+  assert.equal(m["muse-image"].tool_call, false);
+  assert.deepEqual(m["muse-image"].modalities.output, ["image"]);
+
+  assert.ok(m["muse-video"] && m["sora"]);
+  assert.equal(m["muse-video"].tool_call, false);
+  assert.deepEqual(m["muse-video"].modalities.output, ["video"]);
 });
 
-test("mapModels: reuses base entries, synthesizes new ids, drops non-chat", () => {
+test("mapModels: reuses base entries, classifies new ids by row.kind, falls back on empty", () => {
   const base = _internal.staticModels();
-  const list = [{ id: "muse-chat" }, { id: "brand-new-alias" },
-    { id: "muse-video" }, { id: "dall-e-3" }, "plain-string-id", { nope: 1 }];
+  const list = [
+    { id: "muse-chat", kind: "chat" },
+    { id: "brand-new-chat", kind: "chat" },
+    { id: "brand-new-img", kind: "image" },
+    { id: "brand-new-vid", kind: "video" },
+    "plain-string-id",
+    { nope: 1 },
+  ];
   const out = _internal.mapModels(list, base);
   assert.deepEqual(out["muse-chat"], base["muse-chat"]);
-  assert.notEqual(out["muse-chat"], base["muse-chat"]); // copied, not shared
-  assert.equal(out["brand-new-alias"].tool_call, true);
+  assert.notEqual(out["muse-chat"], base["muse-chat"]);
+  assert.equal(out["brand-new-chat"].tool_call, true);
+  assert.deepEqual(out["brand-new-img"].modalities.output, ["image"]);
+  assert.equal(out["brand-new-img"].tool_call, false);
+  assert.deepEqual(out["brand-new-vid"].modalities.output, ["video"]);
   assert.equal(out["plain-string-id"].name, "plain-string-id → Muse Chat");
-  assert.ok(!("muse-video" in out) && !("dall-e-3" in out));
   assert.ok(!("nope" in out));
-  assert.equal(_internal.mapModels(undefined, base), null);  // → caller falls back
+  assert.equal(_internal.mapModels(undefined, base), null);
   assert.equal(_internal.mapModels([], base), null);
   assert.equal(_internal.mapModels("garbage", base), null);
 });
 
-test("forwardHeaders: adds Authorization, keeps existing, never duplicates", async () => {
-  const h = _internal.forwardHeaders({ headers: { "x-a": "1" } }, "m2a-k");
+test("forwardHeaders: adds Authorization, keeps existing, strips duplicate Bearer", () => {
+  const h = _internal.forwardHeaders({ headers: { "x-a": "1" } }, "Bearer m2a-k");
   assert.equal(h.get("authorization"), "Bearer m2a-k");
   assert.equal(h.get("x-a"), "1");
   const replaced = _internal.forwardHeaders(
-    { headers: { Authorization: "Bearer old" } }, "m2a-new");
+    { headers: { Authorization: "Bearer old" } },
+    "m2a-new",
+  );
   assert.equal(replaced.get("authorization"), "Bearer m2a-new");
 });
 
@@ -84,4 +112,85 @@ test("errorResponse: OpenAI-style body, exact status", async () => {
   const body = await res.json();
   assert.equal(body.error.code, "bridge_unreachable");
   assert.equal(body.error.message, "服务没起来");
+});
+
+test("checkRefs & normalizeRefs: validates count, reads local file to data URL, enforces size cap", async () => {
+  assert.equal(_internal.checkRefs(["a", "b", "c", "d"]), undefined);
+  assert.match(_internal.checkRefs(["1", "2", "3", "4", "5"]), /最多 4 张/);
+  assert.match(_internal.checkRefs("not-array"), /字符串数组/);
+
+  const dir = mkdtempSync(join(tmpdir(), "musebridge-test-"));
+  try {
+    const pngPath = join(dir, "tiny.png");
+    writeFileSync(pngPath, Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+
+    const ok = await _internal.normalizeRefs([
+      "https://example.com/a.png",
+      pngPath,
+      "data:image/png;base64,iVBORw==",
+    ]);
+    assert.equal(ok.error, undefined);
+    assert.equal(ok.failed.length, 0);
+    assert.equal(ok.refs[0], "https://example.com/a.png");
+    assert.ok(ok.refs[1].startsWith("data:image/png;base64,"));
+    assert.equal(ok.refs[2], "data:image/png;base64,iVBORw==");
+
+    const tooBig = await _internal.normalizeRefs([pngPath], { maxImageBytes: 2 });
+    assert.match(tooBig.error, /超过单张上限/);
+
+    const missing = await _internal.normalizeRefs([join(dir, "nope.png")]);
+    assert.equal(missing.failed.length, 1);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("login cookie helpers: filters muse.ai domain, checks essentials, computes deterministic fingerprint", () => {
+  const raw = [
+    { domain: ".muse.ai", name: "hatch_sess", value: "sess123", expires: 1900000000.5 },
+    { domain: "www.muse.ai", name: "hatch_vml", value: "vml456" },
+    { domain: ".google.com", name: "NID", value: "ignore" },
+  ];
+  const picked = _internal.pickMuseCookies(raw);
+  assert.equal(picked.length, 2);
+  assert.deepEqual(_internal.missingEssentials(picked), []);
+  assert.deepEqual(_internal.missingEssentials([{ domain: "muse.ai", name: "other", value: "1" }]), ["hatch_sess"]);
+  assert.deepEqual(_internal.toCookieMap(picked), { hatch_sess: "sess123", hatch_vml: "vml456" });
+  assert.deepEqual(_internal.toCookieExpires(picked), { hatch_sess: 1900000000 });
+  const fp1 = _internal.fingerprint(picked);
+  const fp2 = _internal.fingerprint([...picked].reverse());
+  assert.equal(fp1.length, 32);
+  assert.equal(fp1, fp2);
+});
+
+test("buildTools: builds JSON Schema without SDK and Zod args when SDK is present", async () => {
+  const noSdk = await _internal.buildTools({ sdk: null });
+  assert.deepEqual(Object.keys(noSdk).sort(), [
+    "generate_image",
+    "generate_video",
+    "image_status",
+    "video_status",
+  ]);
+  assert.equal(noSdk.generate_image.args.type, "object");
+  assert.deepEqual(noSdk.generate_image.args.required, ["prompt"]);
+
+  // Minimal mock of @opencode-ai/plugin tool() + schema
+  const fakeZod = (kind) => ({
+    kind,
+    isOptional: false,
+    describe(d) { return { ...this, description: d }; },
+    optional() { return { ...this, isOptional: true }; },
+  });
+  const fakeTool = (def) => ({ __fromSdk: true, ...def });
+  fakeTool.schema = {
+    string: () => fakeZod("string"),
+    number: () => fakeZod("number"),
+    boolean: () => fakeZod("boolean"),
+    array: (item) => fakeZod(`array<${item.kind}>`),
+  };
+  const withSdk = await _internal.buildTools({ sdk: { tool: fakeTool } });
+  assert.equal(withSdk.generate_image.__fromSdk, true);
+  assert.equal(withSdk.generate_image.args.prompt.kind, "string");
+  assert.equal(withSdk.generate_image.args.prompt.isOptional, false);
+  assert.equal(withSdk.generate_image.args.reference_images.isOptional, true);
 });
