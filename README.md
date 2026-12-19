@@ -1,5 +1,11 @@
 # MuseBridge for Magpie
 
+<p align="center">
+  <a href="https://x.com/yedabinbinah"><img src="https://img.shields.io/badge/Follow-%40yedabinbinah-000000?style=for-the-badge&logo=x&logoColor=white" alt="Follow @yedabinbinah on X"></a>
+  <a href="https://github.com/DaBinBinah"><img src="https://img.shields.io/badge/GitHub-DaBinBinah-181717?style=for-the-badge&logo=github&logoColor=white" alt="GitHub DaBinBinah"></a>
+</p>
+<p align="center">👋 作者 <b>DaBin</b>，欢迎在 X（推特）关注我，第一时间获取插件更新，也欢迎交流和反馈！</p>
+
 想让 Magpie 直接用上 muse.ai？这个插件把你的 [MuseBridge](https://github.com/DaBinBinah/muse-bridge) 完整接进 Magpie：
 
 - **对话（含识图与模拟工具调用）**：原样转发 Chat Completions / SSE，`chat.headers` 传递会话 ID 供上游亲和调度；
