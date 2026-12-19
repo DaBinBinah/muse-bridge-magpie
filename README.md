@@ -103,6 +103,15 @@ v1.1.0 的媒体工具、原生模态声明、网页登录导入与额度卡片�
 - 服务端：[DaBinBinah/muse-bridge](https://github.com/DaBinBinah/muse-bridge)
 - 发布步骤：[PUBLISH.md](PUBLISH.md)
 
+## Author
+
+Made with ❤️ by **DaBin**. Questions, bug reports and ideas are all welcome — say hi anytime, or [open an issue](https://github.com/DaBinBinah/muse-bridge-magpie/issues).
+
+- GitHub: [@DaBinBinah](https://github.com/DaBinBinah)
+- X (Twitter): [@yedabinbinah](https://x.com/yedabinbinah)
+
+作者 **DaBin**，欢迎在 GitHub 或 X（推特）上找我反馈问题、交流想法，我会持续更新。也可以直接[提 issue](https://github.com/DaBinBinah/muse-bridge-magpie/issues)。
+
 ## License
 
 [MIT](LICENSE)

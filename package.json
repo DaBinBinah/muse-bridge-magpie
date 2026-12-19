@@ -3,7 +3,7 @@
   "version": "1.2.0",
   "description": "Magpie / OpenCode provider plugin for MuseBridge: chat, image & video generation, browser cookie login, and account-pool status card for muse.ai.",
   "license": "MIT",
-  "author": "DaBinBinah",
+  "author": "DaBinBinah (https://github.com/DaBinBinah)",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/DaBinBinah/muse-bridge-magpie.git"
