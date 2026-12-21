@@ -58,6 +58,7 @@ test("staticModels: chat models have tool_call + text/image input; image/video h
   assert.ok(m["muse-video"] && m["sora"]);
   assert.equal(m["muse-video"].tool_call, false);
   assert.deepEqual(m["muse-video"].modalities.output, ["video"]);
+  assert.deepEqual(m["muse-tts"].modalities, { input: ["text"], output: ["audio"] });
 });
 
 test("mapModels: reuses base entries, classifies new ids by row.kind, falls back on empty", () => {
@@ -67,6 +68,7 @@ test("mapModels: reuses base entries, classifies new ids by row.kind, falls back
     { id: "brand-new-chat", kind: "chat" },
     { id: "brand-new-img", kind: "image" },
     { id: "brand-new-vid", kind: "video" },
+    { id: "new-voice", kind: "audio" },
     "plain-string-id",
     { nope: 1 },
   ];
@@ -77,6 +79,7 @@ test("mapModels: reuses base entries, classifies new ids by row.kind, falls back
   assert.deepEqual(out["brand-new-img"].modalities.output, ["image"]);
   assert.equal(out["brand-new-img"].tool_call, false);
   assert.deepEqual(out["brand-new-vid"].modalities.output, ["video"]);
+  assert.deepEqual(out["new-voice"].modalities.output, ["audio"]);
   assert.equal(out["plain-string-id"].name, "plain-string-id → Muse Chat");
   assert.ok(!("nope" in out));
   assert.equal(_internal.mapModels(undefined, base), null);
@@ -167,12 +170,15 @@ test("buildTools: builds JSON Schema without SDK and Zod args when SDK is presen
   const noSdk = await _internal.buildTools({ sdk: null });
   assert.deepEqual(Object.keys(noSdk).sort(), [
     "generate_image",
+    "generate_speech",
     "generate_video",
     "image_status",
+    "speech_status",
     "video_status",
   ]);
   assert.equal(noSdk.generate_image.args.type, "object");
   assert.deepEqual(noSdk.generate_image.args.required, ["prompt"]);
+  assert.deepEqual(noSdk.generate_speech.args.required, ["input"]);
 
   // Minimal mock of @opencode-ai/plugin tool() + schema
   const fakeZod = (kind) => ({
@@ -193,6 +199,7 @@ test("buildTools: builds JSON Schema without SDK and Zod args when SDK is presen
   assert.equal(withSdk.generate_image.args.prompt.kind, "string");
   assert.equal(withSdk.generate_image.args.prompt.isOptional, false);
   assert.equal(withSdk.generate_image.args.reference_images.isOptional, true);
+  assert.equal(withSdk.generate_speech.args.speakers.kind, "array<string>");
 });
 
 test("browserOptions & noDesktop & browserArgs: deduplicates browsers, detects headless Linux, builds hardened flags", () => {
@@ -205,7 +212,7 @@ test("browserOptions & noDesktop & browserArgs: deduplicates browsers, detects h
   const opts = _internal.browserOptions(
     { PATH: "/usr/bin", MUSE_CHROME: "/opt/custom/brave-browser" },
     "linux",
-    (p) => fakeInstalled.has(p),
+    (p) => fakeInstalled.has(p.replaceAll("\\", "/")),
   );
   assert.equal(opts.length, 3);
   assert.equal(opts[0].value, "/opt/custom/brave-browser");

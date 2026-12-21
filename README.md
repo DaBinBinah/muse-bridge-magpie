@@ -10,7 +10,7 @@
 
 - **对话（含识图与模拟工具调用）**：原样转发 Chat Completions / SSE，`chat.headers` 传递会话 ID 供上游亲和调度；
 - **原生生图 / 生视频模型**：在目录中按 `modalities` 声明 `muse-image` / `muse-video`（及 `dall-e-3` / `gpt-image-1` / `sora`），Magpie「设置 → 模型 → 生图模型」可直接选中；
-- **Agent 媒体工具**：注册 `generate_image`、`image_status`、`generate_video`、`video_status` 四个工具，支持本地参考图自动转 data URL、透明背景抠图与异步轮询；
+- **Agent 媒体工具**支持图片、视频和 MP3 配音。可以提交单人旁白或按角色指定音色的多人对话，再查询任务结果。
 - **两种登录方式**：直接填 MuseBridge API Key（登录前实时校验 `/v1/models`），或在 Magpie 里拉起独立浏览器窗口登录 `muse.ai`、自动抓取 Cookie 导入 MuseBridge 账号池；
 - **账号池状态卡片**：通过 `auth.usage` 展示 MuseBridge `/readyz` 的账号池可用数与并发状态，401 自动标记登录过期。
 
@@ -54,12 +54,13 @@ MuseBridge 自己的 muse.ai Cookie 只存在你的 MuseBridge 服务端（`data
 | `gpt-4o` / `gpt-4o-mini` / `gpt-4.1` / `gpt-5` / `claude-sonnet-4` / `deepseek-chat` | 对话 | 常用别名 |
 | `muse-image` / `dall-e-3` / `gpt-image-1` | 生图 | 文生图 / 图生图（Magpie 生图模型选择器原生可见） |
 | `muse-video` / `sora` | 生视频 | 文生视频 / 首帧图生视频 |
+| `muse-tts` | 语音 | 单人旁白、多角色对话，输出 MP3 |
 
-登录后插件会从 `GET /v1/models` 刷新模型列表，并按上游返回的 `kind` 字段（`chat` / `image` / `video`）自动归类新增别名；服务不可达时回退静态目录。
+登录后插件会从 `GET /v1/models` 刷新模型列表，按上游返回的 `kind` 字段（`chat` / `image` / `video` / `audio`）自动归类新增别名。服务不可达时回退静态目录。
 
-## 图片 / 视频 Agent 工具
+## 图片、视频和配音工具
 
-插件会自动注册四个工具（在 Magpie 中带插件前缀调用）：
+插件自动注册以下工具，在 Magpie 中带插件前缀调用。
 
 | 工具 | 核心参数 | 说明 |
 |---|---|---|
@@ -67,8 +68,26 @@ MuseBridge 自己的 muse.ai Cookie 只存在你的 MuseBridge 服务端（`data
 | `image_status` | `task_id`、`wait_seconds`（默认/上限 40） | 在宿主 55s 工具时限内短轮询 `GET /v1/images/generations/{task_id}`，完成后返回图片 URL |
 | `generate_video` | `prompt`、`duration`、`size`、`first_frame`（URL / 本地路径）、`model` | 提交 `POST /v1/videos`，返回 `task_id` |
 | `video_status` | `task_id` | 单次查询 `GET /v1/videos/{task_id}` |
+| `generate_speech` | `input`、`voice` 或 `speakers`、`language`、`speed` | 异步提交 `POST /v1/audio/speech` |
+| `speech_status` | `task_id` | 查询 `GET /v1/audio/speech/{task_id}`，完成后返回 MP3 链接 |
 
 工具连接信息解析优先级：**插件选项**（`baseUrl` / `apiKey`）→ **环境变量**（`MUSE2API_BASE_URL` / `MUSE2API_KEY`）→ **当前进程已登录的 MuseBridge 凭证**。
+
+### 配音示例
+
+需要支持 `muse-tts` 的 MuseBridge 服务端。单人调用 `generate_speech` 时可传 `{"input":"今天下雨了。","language":"zh","voice":"Calming Shawl"}`。
+
+多人使用 `speakers` 数组，每项写成 `角色=音色`。每句台词单独一行，角色名与数组中的名字一致。
+
+```json
+{
+  "language": "zh",
+  "input": "小林：雨停了吗？\n阿远：停了，我们走吧。",
+  "speakers": ["小林=Calming Shawl", "阿远=Dramatic Thundercloud"]
+}
+```
+
+正文最多 4000 字符，语速倍率 `speed` 为 0.5 到 2。用返回的 `task_id` 调用 `speech_status`，完成后下载 `url` 指向的文件。链接可直接访问，请按音频内容控制分享范围。
 
 ## 安装
 

@@ -7,7 +7,7 @@
 //  5. 对 mock 上游端到端：非流式 JSON、SSE 帧（含 [DONE]）、错误码透传
 //     （401/404/429/500）、x-magpie-sign-in 标头、服务不可达 → 502、无 Key 泄漏
 //  6. provider.models（含 chat/image/video 模态）、chat.headers、auth.usage、
-//     媒体工具（generate_image / image_status / generate_video / video_status）与账号导入
+//     图片、视频与语音任务的提交和查询，以及账号导入
 //
 // 用法：node test/load-check.mjs
 
@@ -100,6 +100,7 @@ const server = http.createServer(async (req, res) => {
         { id: "gpt-4o", kind: "chat" },
         { id: "muse-image", kind: "image" },
         { id: "muse-video", kind: "video" },
+        { id: "muse-tts", kind: "audio" },
         { id: "brand-new", kind: "chat" },
       ],
     }));
@@ -139,6 +140,29 @@ const server = http.createServer(async (req, res) => {
   let raw = "";
   for await (const chunk of req) raw += chunk;
   const body = raw ? JSON.parse(raw) : {};
+
+  if (req.method === "POST" && req.url === "/v1/audio/speech") {
+    assert.equal(body.model, "muse-tts");
+    assert.equal(body.async, true);
+    assert.equal(body.language, "zh");
+    if (body.voice) {
+      assert.equal(body.voice, "Calming Shawl");
+      assert.equal(body.input, "下雨了。");
+    } else {
+      assert.deepEqual(body.speakers, { 甲: "A", 乙: "B" });
+      assert.equal(body.input, "甲：早\n乙：你好");
+    }
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ id: "tts-1", status: "queued" }));
+    return;
+  }
+  if (req.method === "GET" && req.url === "/v1/audio/speech/tts-1") {
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({
+      status: "succeeded", result: { url: "http://127.0.0.1/v1/media/tts.mp3", mime: "audio/mpeg" },
+    }));
+    return;
+  }
 
   if (req.method === "POST" && req.url === "/v1/images/generations") {
     assert.equal(body.async, true);
@@ -264,6 +288,7 @@ const refreshed = await hooks.provider.models(
 assert.ok(refreshed["brand-new"].tool_call === true);
 assert.deepEqual(refreshed["muse-image"].modalities.output, ["image"]);
 assert.deepEqual(refreshed["muse-video"].modalities.output, ["video"]);
+assert.deepEqual(refreshed["muse-tts"].modalities.output, ["audio"]);
 
 const fallbackProvider = { models: { "muse-chat": { name: "static" } } };
 const fellBack = await hooks.provider.models(
@@ -305,7 +330,7 @@ await hooks["chat.headers"]({ model: { providerID: "openai" }, sessionID: "sess-
 assert.equal(otherOut.headers["x-muse-session"], undefined);
 console.log("ok 6/8 provider.models / auth.usage / chat.headers");
 
-// ---- 7. 媒体工具（生图 + 轮询 + 生视频 + 查询）+ 账号导入 ----
+// ---- 7. 媒体工具（图片、视频和配音）+ 账号导入 ----
 const configuredHooks = await plugin.MuseBridge({}, { baseUrl: BASE, apiKey: KEY });
 const imgSubmit = JSON.parse(await configuredHooks.tool.generate_image.execute({
   prompt: "a cute cat",
@@ -333,6 +358,20 @@ const vidDone = JSON.parse(await configuredHooks.tool.video_status.execute({ tas
 assert.equal(vidDone.ok, true);
 assert.equal(vidDone.url, "http://127.0.0.1/v1/media/vid_1.mp4");
 
+const { generate_speech, speech_status } = configuredHooks.tool;
+for (const args of [
+  { input: "下雨了。", voice: "Calming Shawl" },
+  { input: "甲：早\n乙：你好", speakers: ["甲=A", "乙=B"] },
+]) {
+  const speech = JSON.parse(await generate_speech.execute({ ...args, language: "zh" }));
+  assert.equal(speech.task_id, "tts-1");
+  const done = JSON.parse(await speech_status.execute({ task_id: speech.task_id }));
+  assert.equal(done.url, "http://127.0.0.1/v1/media/tts.mp3");
+  assert.equal(done.mime, "audio/mpeg");
+}
+const duplicate = await generate_speech.execute({ input: "甲：早", speakers: ["甲=A", "甲=B"] });
+assert.equal(JSON.parse(duplicate).ok, false);
+
 const imported = await plugin._internal.importAccount({
   baseUrl: BASE,
   apiKey: KEY,
@@ -349,7 +388,7 @@ const updated = await plugin._internal.refreshAccount({
   cookies: [{ name: "hatch_sess", value: "s2" }],
 });
 assert.equal(updated.ok, true);
-console.log("ok 7/8 媒体工具（图/视频）与账号导入/刷新");
+console.log("ok 7/8 媒体工具（图片/视频/配音）与账号导入/刷新");
 
 // ---- 8. 服务不可达 → 502，错误信息可读且不含 Key ----
 const down = await hooks.auth.loader(
