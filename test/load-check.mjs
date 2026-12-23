@@ -163,6 +163,13 @@ const server = http.createServer(async (req, res) => {
     }));
     return;
   }
+  if (req.method === "GET" && req.url === "/v1/audio/speech/tts-fail") {
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({
+      status: "failed", error: { message: "unknown voice: bad", code: "invalid_voice" },
+    }));
+    return;
+  }
 
   if (req.method === "POST" && req.url === "/v1/images/generations") {
     assert.equal(body.async, true);
@@ -371,6 +378,11 @@ for (const args of [
 }
 const duplicate = await generate_speech.execute({ input: "甲：早", speakers: ["甲=A", "甲=B"] });
 assert.equal(JSON.parse(duplicate).ok, false);
+const speechFailed = JSON.parse(await speech_status.execute({ task_id: "tts-fail" }));
+assert.equal(speechFailed.ok, false);
+assert.equal(speechFailed.status, "failed");
+assert.equal(typeof speechFailed.error, "string");
+assert.equal(speechFailed.error, "unknown voice: bad");
 
 const imported = await plugin._internal.importAccount({
   baseUrl: BASE,
