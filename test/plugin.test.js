@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import http from "node:http";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -179,8 +180,12 @@ test("buildTools: builds JSON Schema without SDK and Zod args when SDK is presen
   assert.equal(noSdk.generate_image.args.type, "object");
   assert.deepEqual(noSdk.generate_image.args.required, ["prompt"]);
   assert.deepEqual(noSdk.generate_speech.args.required, ["input"]);
+  assert.equal(noSdk.generate_speech.args.properties.input.maxLength, 4000);
+  assert.equal(noSdk.generate_speech.args.properties.speed.minimum, 0.5);
+  assert.equal(noSdk.generate_speech.args.properties.speed.maximum, 2);
+  assert.equal(noSdk.generate_speech.args.properties.speakers.minItems, 2);
 
-  // Minimal mock of @opencode-ai/plugin tool() + schema
+  // Minimal mock of @opencode-ai/plugin tool() + schema (without .min/.max for backward compatibility)
   const fakeZod = (kind) => ({
     kind,
     isOptional: false,
@@ -200,6 +205,124 @@ test("buildTools: builds JSON Schema without SDK and Zod args when SDK is presen
   assert.equal(withSdk.generate_image.args.prompt.isOptional, false);
   assert.equal(withSdk.generate_image.args.reference_images.isOptional, true);
   assert.equal(withSdk.generate_speech.args.speakers.kind, "array<string>");
+  assert.deepEqual(
+    Object.keys(withSdk.generate_speech.args).sort(),
+    Object.keys(noSdk.generate_speech.args.properties).sort(),
+  );
+
+  // Full mock supporting .min/.max verifies SDK and no-SDK schema constraint parity
+  const richZod = (kind) => ({
+    kind,
+    isOptional: false,
+    minVal: undefined,
+    maxVal: undefined,
+    min(v) { return { ...this, minVal: v }; },
+    max(v) { return { ...this, maxVal: v }; },
+    describe(d) { return { ...this, description: d }; },
+    optional() { return { ...this, isOptional: true }; },
+  });
+  const richTool = (def) => ({ __fromSdk: true, ...def });
+  richTool.schema = {
+    string: () => richZod("string"),
+    number: () => richZod("number"),
+    boolean: () => richZod("boolean"),
+    array: (item) => richZod(`array<${item.kind}>`),
+  };
+  const withRichSdk = await _internal.buildTools({ sdk: { tool: richTool } });
+  assert.equal(withRichSdk.generate_speech.args.input.maxVal, 4000);
+  assert.equal(withRichSdk.generate_speech.args.input.isOptional, false);
+  assert.equal(withRichSdk.generate_speech.args.speed.minVal, 0.5);
+  assert.equal(withRichSdk.generate_speech.args.speed.maxVal, 2);
+  assert.equal(withRichSdk.generate_speech.args.speed.isOptional, true);
+  assert.equal(withRichSdk.generate_speech.args.speakers.minVal, 2);
+  assert.equal(withRichSdk.generate_speech.args.speakers.isOptional, true);
+});
+
+test("generate_speech: normalizes optional params and validates boundaries locally", async () => {
+  const received = [];
+  const server = http.createServer(async (req, res) => {
+    let raw = "";
+    for await (const chunk of req) raw += chunk;
+    received.push(JSON.parse(raw));
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ id: `tts-${received.length}`, status: "queued" }));
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+
+  try {
+    const tools = await _internal.buildTools({
+      sdk: null,
+      options: { baseUrl, apiKey: "m2a-test-key" },
+    });
+    const exec = async (args) => JSON.parse(await tools.generate_speech.execute(args));
+
+    // Single-speaker with speakers: null and padded voice is accepted and trimmed
+    const singleNullSpeakers = await exec({
+      input: "你好世界",
+      voice: "  Calming Shawl  ",
+      speakers: null,
+      speed: 1.5,
+    });
+    assert.equal(singleNullSpeakers.ok, true);
+    assert.equal(received.at(-1).voice, "Calming Shawl");
+    assert.equal(received.at(-1).speed, 1.5);
+    assert.equal("speakers" in received.at(-1), false);
+
+    // Single-speaker with speakers: null, omitted voice, speed: null
+    const singleOmitted = await exec({
+      input: "默认音色",
+      speakers: null,
+      speed: null,
+    });
+    assert.equal(singleOmitted.ok, true);
+    assert.equal("voice" in received.at(-1), false);
+    assert.equal("speakers" in received.at(-1), false);
+    assert.equal("speed" in received.at(-1), false);
+
+    // Multi-speaker with voice: null is accepted
+    const multiNullVoice = await exec({
+      input: "甲：早\n乙：你好",
+      voice: null,
+      speakers: ["甲=A", "乙=B"],
+    });
+    assert.equal(multiNullVoice.ok, true);
+    assert.deepEqual(received.at(-1).speakers, { 甲: "A", 乙: "B" });
+    assert.equal("voice" in received.at(-1), false);
+
+    // Boundary valid values: 4000-char input and speed 0.5 / 2
+    assert.equal((await exec({ input: "字".repeat(4000), speed: 0.5 })).ok, true);
+    assert.equal((await exec({ input: "边界语速", speed: 2 })).ok, true);
+
+    const validCount = received.length;
+    assert.equal(validCount, 5);
+
+    // Invalid inputs must fail locally without hitting upstream
+    const invalidCases = [
+      [{ input: "hello", speakers: [] }, "speakers"],
+      [{ input: "hello", speakers: ["甲=A"] }, "speakers"],
+      [{ input: "甲：早\n乙：好", speakers: ["甲=A", "乙=B"], voice: "   " }, "speakers"],
+      [{ input: "hello", voice: "   " }, "voice"],
+      [{ input: "hello", voice: "" }, "voice"],
+      [{ input: "hello", voice: 123 }, "voice"],
+      [{ input: "hello", speakers: null, voice: "  " }, "voice"],
+      [{ input: "hello", speed: "fast" }, "speed"],
+      [{ input: "hello", speed: 9.9 }, "speed"],
+      [{ input: "hello", speed: 0.4 }, "speed"],
+      [{ input: "hello", speed: Number.NaN }, "speed"],
+      [{ input: "hello", speed: Number.POSITIVE_INFINITY }, "speed"],
+      [{ input: "字".repeat(4001) }, "input"],
+    ];
+
+    for (const [args, expectedField] of invalidCases) {
+      const res = await exec(args);
+      assert.equal(res.ok, false, `expected failure for ${JSON.stringify(args)}`);
+      assert.equal(res.field, expectedField, `expected field ${expectedField} for ${JSON.stringify(args)}`);
+    }
+    assert.equal(received.length, validCount, "invalid calls must not reach upstream");
+  } finally {
+    await new Promise((r) => server.close(r));
+  }
 });
 
 test("browserOptions & noDesktop & browserArgs: deduplicates browsers, detects headless Linux, builds hardened flags", () => {
@@ -272,5 +395,74 @@ test("formatTaskView: normalizes failed task error payloads to readable strings"
     assert.equal(out.task_id, "task-1");
     assert.equal(typeof out.error, "string");
     assert.equal(out.error, expectedError);
+  }
+});
+
+test("formatTaskView: validates body object, status, returned task_id, and timeout statuses", () => {
+  const mapDone = (b) => ({ task_id: "tts-1", url: b?.result?.url });
+
+  // Valid matching id, matching task_id, and omitted id/task_id
+  const okWithId = JSON.parse(_internal.formatTaskView(
+    { id: "tts-1", status: "succeeded", result: { url: "https://example.com/1.mp3" } },
+    "tts-1",
+    mapDone,
+  ));
+  assert.equal(okWithId.ok, true);
+  assert.equal(okWithId.status, "completed");
+  assert.equal(okWithId.url, "https://example.com/1.mp3");
+
+  const okWithTaskId = JSON.parse(_internal.formatTaskView(
+    { task_id: "tts-1", status: "running", progress: 40 },
+    "tts-1",
+    mapDone,
+  ));
+  assert.equal(okWithTaskId.ok, true);
+  assert.equal(okWithTaskId.status, "running");
+  assert.equal(okWithTaskId.progress, 40);
+
+  const okOmittedId = JSON.parse(_internal.formatTaskView(
+    { status: "succeeded", result: { url: "https://example.com/2.mp3" } },
+    "tts-1",
+    mapDone,
+  ));
+  assert.equal(okOmittedId.ok, true);
+  assert.equal(okOmittedId.url, "https://example.com/2.mp3");
+
+  // Mismatched id / task_id
+  const mismatchId = JSON.parse(_internal.formatTaskView(
+    { id: "tts-2", status: "succeeded", result: { url: "https://example.com/wrong.mp3" } },
+    "tts-1",
+    mapDone,
+  ));
+  assert.equal(mismatchId.ok, false);
+  assert.equal(mismatchId.task_id, "tts-1");
+  assert.equal(mismatchId.returned_task_id, "tts-2");
+  assert.match(mismatchId.error, /不匹配/);
+
+  const mismatchTaskId = JSON.parse(_internal.formatTaskView(
+    { task_id: "tts-9", status: "queued" },
+    "tts-1",
+    mapDone,
+  ));
+  assert.equal(mismatchTaskId.ok, false);
+  assert.equal(mismatchTaskId.returned_task_id, "tts-9");
+
+  // Timeout terminal statuses
+  for (const status of ["timeout", "timed_out"]) {
+    const timedOut = JSON.parse(_internal.formatTaskView(
+      { id: "tts-1", status, error: "upstream timed out" },
+      "tts-1",
+      mapDone,
+    ));
+    assert.equal(timedOut.ok, false);
+    assert.equal(timedOut.status, status);
+    assert.equal(timedOut.error, "upstream timed out");
+  }
+
+  // Invalid bodies: null, array, missing/non-string status
+  for (const badBody of [null, undefined, [], "plain", {}, { status: "" }, { status: 123 }]) {
+    const res = JSON.parse(_internal.formatTaskView(badBody, "tts-1", mapDone));
+    assert.equal(res.ok, false);
+    assert.equal(res.task_id, "tts-1");
   }
 });

@@ -144,6 +144,11 @@ const server = http.createServer(async (req, res) => {
   if (req.method === "POST" && req.url === "/v1/audio/speech") {
     assert.equal(body.model, "muse-tts");
     assert.equal(body.async, true);
+    if (body.input === "submit-fail") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ id: "tts-submit-fail", status: "failed", error: "voice unavailable" }));
+      return;
+    }
     assert.equal(body.language, "zh");
     if (body.voice) {
       assert.equal(body.voice, "Calming Shawl");
@@ -168,6 +173,30 @@ const server = http.createServer(async (req, res) => {
     res.end(JSON.stringify({
       status: "failed", error: { message: "unknown voice: bad", code: "invalid_voice" },
     }));
+    return;
+  }
+  if (req.method === "GET" && req.url === "/v1/audio/speech/tts-interleaved-a") {
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({
+      id: "tts-interleaved-b",
+      status: "succeeded",
+      result: { url: "http://127.0.0.1/v1/media/wrong-b.mp3", mime: "audio/mpeg" },
+    }));
+    return;
+  }
+  if (req.method === "GET" && req.url === "/v1/audio/speech/tts-timed-out") {
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ id: "tts-timed-out", status: "timed_out", error: "task timed out" }));
+    return;
+  }
+  if (req.method === "GET" && req.url === "/v1/audio/speech/tts-timeout") {
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ id: "tts-timeout", status: "timeout" }));
+    return;
+  }
+  if (req.method === "GET" && req.url === "/v1/audio/speech/tts-non-json") {
+    res.writeHead(200, { "content-type": "text/html" });
+    res.end("<html><body>upstream proxy ok</body></html>");
     return;
   }
 
@@ -383,6 +412,28 @@ assert.equal(speechFailed.ok, false);
 assert.equal(speechFailed.status, "failed");
 assert.equal(typeof speechFailed.error, "string");
 assert.equal(speechFailed.error, "unknown voice: bad");
+
+const mismatchedSpeech = JSON.parse(await speech_status.execute({ task_id: "tts-interleaved-a" }));
+assert.equal(mismatchedSpeech.ok, false);
+assert.equal(mismatchedSpeech.task_id, "tts-interleaved-a");
+assert.equal(mismatchedSpeech.returned_task_id, "tts-interleaved-b");
+
+const timedOutSpeech = JSON.parse(await speech_status.execute({ task_id: "tts-timed-out" }));
+assert.equal(timedOutSpeech.ok, false);
+assert.equal(timedOutSpeech.status, "timed_out");
+
+const timeoutSpeech = JSON.parse(await speech_status.execute({ task_id: "tts-timeout" }));
+assert.equal(timeoutSpeech.ok, false);
+assert.equal(timeoutSpeech.status, "timeout");
+
+const nonJsonSpeech = JSON.parse(await speech_status.execute({ task_id: "tts-non-json" }));
+assert.equal(nonJsonSpeech.ok, false);
+assert.equal(nonJsonSpeech.task_id, "tts-non-json");
+
+const submitFailedSpeech = JSON.parse(await generate_speech.execute({ input: "submit-fail", voice: "Calming Shawl" }));
+assert.equal(submitFailedSpeech.ok, false);
+assert.equal(submitFailedSpeech.status, "failed");
+assert.equal(submitFailedSpeech.task_id, "tts-submit-fail");
 
 const imported = await plugin._internal.importAccount({
   baseUrl: BASE,
