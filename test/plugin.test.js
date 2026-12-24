@@ -376,6 +376,28 @@ test("hasExtraSessionCookies & structuredWindows: validates extra cookies and fi
   assert.deepEqual(valid, [{ name: "每周额度", used: 42 }]);
 });
 
+test("formatTaskView: normalizes failed task error payloads to readable strings", () => {
+  const noop = () => ({});
+  const cases = [
+    [{ status: "failed", error: "配音失败" }, "配音失败"],
+    [{ status: "failed", error: { message: "unknown voice: bad", code: "invalid_voice" } }, "unknown voice: bad"],
+    [{ status: "error", detail: "任务超时" }, "任务超时"],
+    [{ status: "cancelled", message: "已手动取消" }, "已手动取消"],
+    [{ status: "failed", error: { code: "ERR_TTS" } }, "生成失败"],
+    [{ status: "failed", error: "   " }, "生成失败"],
+    [{ status: "failed" }, "生成失败"],
+  ];
+
+  for (const [body, expectedError] of cases) {
+    const out = JSON.parse(_internal.formatTaskView(body, "task-1", noop));
+    assert.equal(out.ok, false);
+    assert.equal(out.status, body.status);
+    assert.equal(out.task_id, "task-1");
+    assert.equal(typeof out.error, "string");
+    assert.equal(out.error, expectedError);
+  }
+});
+
 test("formatTaskView: validates body object, status, returned task_id, and timeout statuses", () => {
   const mapDone = (b) => ({ task_id: "tts-1", url: b?.result?.url });
 
