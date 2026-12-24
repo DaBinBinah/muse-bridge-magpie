@@ -252,3 +252,72 @@ test("hasExtraSessionCookies & structuredWindows: validates extra cookies and fi
   ]);
   assert.deepEqual(valid, [{ name: "每周额度", used: 42 }]);
 });
+
+test("formatTaskView: validates body object, status, returned task_id, and timeout statuses", () => {
+  const mapDone = (b) => ({ task_id: "tts-1", url: b?.result?.url });
+
+  // Valid matching id, matching task_id, and omitted id/task_id
+  const okWithId = JSON.parse(_internal.formatTaskView(
+    { id: "tts-1", status: "succeeded", result: { url: "https://example.com/1.mp3" } },
+    "tts-1",
+    mapDone,
+  ));
+  assert.equal(okWithId.ok, true);
+  assert.equal(okWithId.status, "completed");
+  assert.equal(okWithId.url, "https://example.com/1.mp3");
+
+  const okWithTaskId = JSON.parse(_internal.formatTaskView(
+    { task_id: "tts-1", status: "running", progress: 40 },
+    "tts-1",
+    mapDone,
+  ));
+  assert.equal(okWithTaskId.ok, true);
+  assert.equal(okWithTaskId.status, "running");
+  assert.equal(okWithTaskId.progress, 40);
+
+  const okOmittedId = JSON.parse(_internal.formatTaskView(
+    { status: "succeeded", result: { url: "https://example.com/2.mp3" } },
+    "tts-1",
+    mapDone,
+  ));
+  assert.equal(okOmittedId.ok, true);
+  assert.equal(okOmittedId.url, "https://example.com/2.mp3");
+
+  // Mismatched id / task_id
+  const mismatchId = JSON.parse(_internal.formatTaskView(
+    { id: "tts-2", status: "succeeded", result: { url: "https://example.com/wrong.mp3" } },
+    "tts-1",
+    mapDone,
+  ));
+  assert.equal(mismatchId.ok, false);
+  assert.equal(mismatchId.task_id, "tts-1");
+  assert.equal(mismatchId.returned_task_id, "tts-2");
+  assert.match(mismatchId.error, /不匹配/);
+
+  const mismatchTaskId = JSON.parse(_internal.formatTaskView(
+    { task_id: "tts-9", status: "queued" },
+    "tts-1",
+    mapDone,
+  ));
+  assert.equal(mismatchTaskId.ok, false);
+  assert.equal(mismatchTaskId.returned_task_id, "tts-9");
+
+  // Timeout terminal statuses
+  for (const status of ["timeout", "timed_out"]) {
+    const timedOut = JSON.parse(_internal.formatTaskView(
+      { id: "tts-1", status, error: "upstream timed out" },
+      "tts-1",
+      mapDone,
+    ));
+    assert.equal(timedOut.ok, false);
+    assert.equal(timedOut.status, status);
+    assert.equal(timedOut.error, "upstream timed out");
+  }
+
+  // Invalid bodies: null, array, missing/non-string status
+  for (const badBody of [null, undefined, [], "plain", {}, { status: "" }, { status: 123 }]) {
+    const res = JSON.parse(_internal.formatTaskView(badBody, "tts-1", mapDone));
+    assert.equal(res.ok, false);
+    assert.equal(res.task_id, "tts-1");
+  }
+});
